@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#1d3566" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Staf Bendahara" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <title>Staf Bendahara — Buku Kas</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+
+  <!-- ==================== VIEW 1: LOGIN & DAFTAR AKUN ==================== -->
+  <div id="authView" class="auth-container">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="auth-badge">Buku Kas Bendahara</div>
+        <h1>Staf Bendahara</h1>
+        <p>Masuk atau buat akun baru untuk mencatat pemasukan &amp; pengeluaran dengan sinkronisasi Google Sheets.</p>
+      </div>
+
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab active" id="authTabLogin" onclick="switchAuthTab('login')">Masuk</button>
+        <button type="button" class="auth-tab" id="authTabRegister" onclick="switchAuthTab('register')">Daftar Akun</button>
+      </div>
+
+      <form id="loginForm" class="auth-form">
+        <div class="form-group">
+          <label for="loginIdentifier">Nama Akun atau Email</label>
+          <input type="text" id="loginIdentifier" placeholder="Contoh: Bendahara Madrasah" required />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">Kata Sandi</label>
+          <input type="password" id="loginPassword" placeholder="Masukkan kata sandi" required />
+        </div>
+        <button type="submit" class="btn-primary-auth" id="btnLoginSubmit">Masuk</button>
+      </form>
+
+      <form id="registerForm" class="auth-form hidden">
+        <div class="form-group">
+          <label for="regAccountName">Nama Akun / Instansi</label>
+          <input type="text" id="regAccountName" placeholder="Contoh: Staf Bendahara MA" required />
+        </div>
+        <div class="form-group">
+          <label for="regEmail">Alamat Email</label>
+          <input type="email" id="regEmail" placeholder="bendahara@contoh.com" required />
+        </div>
+        <div class="form-group">
+          <label for="regPassword">Buat Kata Sandi</label>
+          <input type="password" id="regPassword" placeholder="Minimal 4 karakter" minlength="4" required />
+        </div>
+        <button type="submit" class="btn-primary-auth" id="btnRegisterSubmit">Daftar &amp; Buka Buku Kas</button>
+      </form>
+
+      <div class="sync-status-bar">
+        <div class="sync-indicator" id="authSyncIndicator">
+          <span>Penyimpanan Lokal Browser</span>
+        </div>
+        <button type="button" class="btn-config-sheet" onclick="openSheetConfigModal()">Atur Google Sheet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== VIEW 2: DASHBOARD BUKU KAS ==================== -->
+  <div id="dashboardView" class="dashboard-wrapper hidden">
+    <div class="dashboard-columns">
+
+      <!-- KOLOM 1 (KIRI DESKTOP): CATATAN SEMENTARA UANG KELUAR -->
+      <aside class="temp-sidebar-column">
+        <div class="temp-expense-card desktop-temp-card">
+          <div class="temp-card-header">
+            <div>
+              <div class="temp-card-label">Catatan Uang Keluar Sementara</div>
+              <div class="temp-card-amount" id="tempTotalDisplayDesktop">Rp 0</div>
+            </div>
+            <div class="temp-header-actions">
+              <span class="temp-count-badge" id="tempActiveCountBadgeDesktop">0 belum lunas</span>
+              <button type="button" class="btn-add-temp" onclick="openTempTxModal()">+ Catat Sementara</button>
+            </div>
+          </div>
+
+          <div class="temp-filter-tabs">
+            <button type="button" class="temp-tab active" id="tempTabOpenDesktop" onclick="setTempFilter('open')">Belum Lunas</button>
+            <button type="button" class="temp-tab" id="tempTabAllDesktop" onclick="setTempFilter('all')">Semua Catatan</button>
+          </div>
+
+          <div class="temp-search-row">
+            <input type="text" id="tempSearchInputDesktop" placeholder="Cari catatan sementara..." oninput="onTempDesktopFilterChange()" />
+          </div>
+
+          <div id="tempTxListContainerDesktop" class="temp-tx-list"></div>
+        </div>
+      </aside>
+
+      <!-- KOLOM 2 (TENGAH DESKTOP / UTAMA HP): DASHBOARD UTAMA -->
+      <div class="dashboard-left-column">
+        <header class="app-header-card">
+          <div class="brand-identity">
+            <div class="brand-emblem">◈</div>
+            <h1 id="accountHeaderTitle">Staf Bendahara</h1>
+          </div>
+
+          <div class="header-controls">
+            <span id="queueStatusBadge" class="queue-badge hidden" title="Antrean transaksi menunggu koneksi">0 antrean</span>
+            <button type="button" class="btn-refresh" id="btnSyncNow" onclick="handleManualRefresh()" title="Sinkronkan dengan Google Sheets">
+              <span>↻</span>
+              <span>Sinkronkan</span>
+              <span class="sync-chip-status">Sheets</span>
+            </button>
+
+            <div class="menu-wrapper">
+              <button type="button" class="btn-menu" id="menuToggleBtn" aria-label="Menu Akun">≡</button>
+              <div id="accountDropdown" class="dropdown-menu hidden">
+                <div class="dropdown-user-info">
+                  <div class="name" id="dropdownName">Akun</div>
+                  <div class="email" id="dropdownEmail">email@domain.com</div>
+                </div>
+                <button type="button" class="dropdown-item" onclick="openSheetConfigModal()">Pengaturan Google Sheet</button>
+                <button type="button" class="dropdown-item" onclick="exportToExcel()">Export Laporan (.xlsx)</button>
+                <button type="button" class="dropdown-item" onclick="clearAllTransactions()">Hapus Semua Transaksi</button>
+                <button type="button" class="dropdown-item danger" onclick="logoutAccount()">Keluar Akun</button>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <section class="hero-balance-card">
+          <div class="balance-info">
+            <div class="label">Sisa Saldo Kas</div>
+            <div class="amount" id="balanceDisplay">Rp 0</div>
+            <div class="balance-sub-meta">Buku kas aktif tersinkronisasi</div>
+          </div>
+
+          <div class="summary-grid">
+            <div class="summary-card in">
+              <div class="summary-icon">↗</div>
+              <div class="summary-text">
+                <div class="label">Total Uang Masuk</div>
+                <div class="amount" id="totalInDisplay">Rp 0</div>
+              </div>
+            </div>
+            <div class="summary-card out">
+              <div class="summary-icon">↘</div>
+              <div class="summary-text">
+                <div class="label">Total Uang Keluar</div>
+                <div class="amount" id="totalOutDisplay">Rp 0</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="action-grid">
+          <button type="button" class="btn-tx in" onclick="openTxModal('in')">+ Catat Uang Masuk</button>
+          <button type="button" class="btn-tx out" onclick="openTxModal('out')">− Catat Uang Keluar</button>
+        </section>
+
+        <section class="wa-action-grid">
+          <button type="button" class="btn-wa-report in" onclick="openWaModal('in')">
+            <span class="wa-icon">💬</span>
+            <span>Rekap Masuk (WA)</span>
+          </button>
+          <button type="button" class="btn-wa-report out" onclick="openWaModal('out')">
+            <span class="wa-icon">💬</span>
+            <span>Rekap Keluar (WA)</span>
+          </button>
+        </section>
+
+        <!-- KHUSUS TAMPILAN HP: KARTU CATATAN SEMENTARA & RIWAYAT LANGSUNG MEMENUHI LAYAR -->
+        <div class="mobile-only-controls">
+          <section class="mobile-temp-summary-card">
+            <div class="mobile-temp-header-row">
+              <span class="temp-card-label">Catatan Uang Keluar Sementara</span>
+              <span class="mobile-pending-pill">Sementara / Pending</span>
+            </div>
+            <div class="mobile-temp-amount-row">
+              <div class="temp-card-amount" id="tempTotalDisplayMobile">Rp 0</div>
+              <div class="mobile-temp-sub" id="tempActiveCountBadgeMobile">0 belum lunas</div>
+            </div>
+            <button type="button" class="btn-add-temp mobile-full-add-temp" onclick="openTempTxModal()">+ Catat Uang Keluar Sementara</button>
+            <ul class="mobile-temp-preview-list" id="mobileTempPreviewList"></ul>
+          </section>
+
+          <section class="mobile-inline-history-card">
+            <div class="mobile-inline-header">
+              <div class="mobile-inline-title-group">
+                <h3>Riwayat Transaksi</h3>
+                <span class="tx-count-badge" id="mobileTxTotalBadge">0 transaksi</span>
+              </div>
+              <button type="button" class="btn-lihat-semua" onclick="openMobileHistoryOverlay()">Lihat Semua</button>
+            </div>
+
+            <div class="mobile-inline-tabs">
+              <button type="button" class="mobile-inline-tab active" id="mobInlineTabAll" onclick="setMobileInlineFilter('all')">Semua</button>
+              <button type="button" class="mobile-inline-tab" id="mobInlineTabIn" onclick="setMobileInlineFilter('in')">Uang Masuk</button>
+              <button type="button" class="mobile-inline-tab" id="mobInlineTabOut" onclick="setMobileInlineFilter('out')">Uang Keluar</button>
+              <button type="button" class="mobile-inline-tab" id="mobInlineTabTemp" onclick="setMobileInlineFilter('temp')">Sementara</button>
+            </div>
+
+            <div id="mobileInlineTxList" class="mobile-inline-list"></div>
+
+            <div class="mobile-inline-subheader">
+              <div class="mobile-inline-title-group">
+                <h4>Riwayat Transaksi Sementara <span id="mobileTempSubCount">(0)</span></h4>
+              </div>
+              <button type="button" class="btn-lihat-semua" onclick="openMobileTempOverlay()">Kelola</button>
+            </div>
+
+            <div id="mobileInlineTempList" class="mobile-inline-list"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- KOLOM 3 (KANAN DESKTOP): RIWAYAT TRANSAKSI -->
+      <div class="dashboard-right-column">
+        <section class="history-card" id="historyCardPanel">
+          <div class="history-header">
+            <div class="history-title-group">
+              <h2>Riwayat Transaksi</h2>
+              <span class="tx-count-badge" id="txCountBadge">0 transaksi</span>
+              <button type="button" id="btnMobileCloseHistory" class="btn-close-overlay hidden" onclick="closeMobileHistoryOverlay()">✕ Tutup</button>
+            </div>
+
+            <div class="filter-tabs">
+              <button type="button" class="filter-tab active" id="tabAll" onclick="setFilter('all')">Semua</button>
+              <button type="button" class="filter-tab" id="tabIn" onclick="setFilter('in')">Uang Masuk</button>
+              <button type="button" class="filter-tab" id="tabOut" onclick="setFilter('out')">Uang Keluar</button>
+            </div>
+          </div>
+
+          <div class="history-toolbar">
+            <div class="search-input-box">
+              <input type="text" id="txSearchInput" placeholder="Cari keterangan, kategori, atau tanggal..." oninput="onSearchOrMonthChange()" />
+              <button type="button" id="btnClearSearch" class="btn-clear-search hidden" onclick="clearSearchInput()" title="Hapus pencarian">✕</button>
+            </div>
+            <select id="txMonthFilter" class="month-filter-select" onchange="onSearchOrMonthChange()" aria-label="Filter Bulan">
+              <option value="all">Semua Bulan</option>
+            </select>
+            <button type="button" id="btnResetAllFilters" class="btn-reset-filter hidden" onclick="resetHistoryFilters()">Reset</button>
+          </div>
+
+          <div class="date-range-toolbar">
+            <div class="date-range-field">
+              <label for="txStartDateFilter">Dari</label>
+              <input type="date" id="txStartDateFilter" onchange="onSearchOrMonthChange()" />
+            </div>
+            <div class="date-range-field">
+              <label for="txEndDateFilter">Sampai</label>
+              <input type="date" id="txEndDateFilter" onchange="onSearchOrMonthChange()" />
+            </div>
+          </div>
+
+          <div id="filterSummaryBar" class="filter-summary-bar hidden">
+            <div class="filter-summary-caption" id="filterSummaryLabel">Ringkasan Hasil Filter</div>
+            <div class="filter-summary-metrics">
+              <div class="filter-metric in">
+                <span>Masuk</span>
+                <strong id="filterSumIn">Rp 0</strong>
+              </div>
+              <div class="filter-metric out">
+                <span>Keluar</span>
+                <strong id="filterSumOut">Rp 0</strong>
+              </div>
+              <div class="filter-metric net">
+                <span>Selisih</span>
+                <strong id="filterSumNet">Rp 0</strong>
+              </div>
+            </div>
+          </div>
+
+          <div id="txListContainer" class="tx-list">
+            <div class="empty-state">Belum ada transaksi tercatat.</div>
+          </div>
+        </section>
+      </div>
+
+    </div>
+
+    <!-- BOTTOM NAVIGATION BAR KHUSUS HP -->
+    <nav class="mobile-bottom-nav" aria-label="Navigasi Utama HP">
+      <button type="button" class="mobile-nav-item active" id="mobNavHome" onclick="handleMobileNav('home')">
+        <span class="mob-nav-icon">🏠</span>
+        <span>Beranda</span>
+      </button>
+      <button type="button" class="mobile-nav-item" id="mobNavHistory" onclick="handleMobileNav('history')">
+        <span class="mob-nav-icon">📊</span>
+        <span>Riwayat</span>
+      </button>
+      <button type="button" class="mobile-nav-item" id="mobNavTemp" onclick="handleMobileNav('temp')">
+        <span class="mob-nav-icon">🗂️</span>
+        <span>Sementara</span>
+      </button>
+      <button type="button" class="mobile-nav-item" id="mobNavExport" onclick="handleMobileNav('export')">
+        <span class="mob-nav-icon">📑</span>
+        <span>Excel</span>
+      </button>
+      <button type="button" class="mobile-nav-item" id="mobNavSheet" onclick="handleMobileNav('sheet')">
+        <span class="mob-nav-icon">☁️</span>
+        <span>Sheets</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== OVERLAY FULLSCREEN HP: RIWAYAT CATATAN SEMENTARA ==================== -->
+  <div id="mobileTempHistoryOverlay" class="mobile-fullscreen-overlay hidden">
+    <div class="mobile-overlay-panel">
+      <div class="mobile-overlay-header">
+        <div>
+          <h2>Riwayat Catatan Sementara</h2>
+          <div class="mobile-overlay-sub">
+            Total Belum Lunas: <strong id="tempOverlayOpenTotal">Rp 0</strong>
+          </div>
+        </div>
+        <button type="button" class="btn-close-overlay" onclick="closeMobileTempOverlay()">✕ Tutup</button>
+      </div>
+
+      <div class="temp-filter-tabs mobile-temp-tabs">
+        <button type="button" class="temp-tab active" id="mobileTempTabOpen" onclick="setMobileTempCategory('open')">Belum Lunas</button>
+        <button type="button" class="temp-tab" id="mobileTempTabAll" onclick="setMobileTempCategory('all')">Semua</button>
+        <button type="button" class="temp-tab" id="mobileTempTabSettled" onclick="setMobileTempCategory('settled')">Sudah Lunas / Dipindah</button>
+      </div>
+
+      <div class="history-toolbar">
+        <div class="search-input-box">
+          <input type="text" id="mobileTempSearchInput" placeholder="Cari keterangan atau kategori..." oninput="renderMobileTempOverlay()" />
+        </div>
+      </div>
+
+      <div class="date-range-toolbar">
+        <div class="date-range-field">
+          <label for="mobileTempStartDate">Dari Tgl</label>
+          <input type="date" id="mobileTempStartDate" onchange="renderMobileTempOverlay()" />
+        </div>
+        <div class="date-range-field">
+          <label for="mobileTempEndDate">Sampai Tgl</label>
+          <input type="date" id="mobileTempEndDate" onchange="renderMobileTempOverlay()" />
+        </div>
+        <button type="button" id="btnResetMobileTempFilter" class="btn-reset-filter hidden" onclick="resetMobileTempFilters()">Reset</button>
+      </div>
+
+      <div class="mobile-temp-overlay-bar">
+        <span class="tx-count-badge" id="mobileTempFilteredBadge">0 catatan</span>
+        <button type="button" class="btn-add-temp" onclick="openTempTxModal()">+ Catat Sementara</button>
+      </div>
+
+      <div id="mobileTempListContainer" class="tx-list mobile-overlay-list"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 1: INPUT / EDIT TRANSAKSI ==================== -->
+  <div id="txModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div id="modalTitle" class="modal-title in">Catat Uang Masuk</div>
+        <button type="button" class="btn-close-modal" onclick="closeTxModal()">✕</button>
+      </div>
+      <form id="txForm" class="modal-form">
+        <input type="hidden" id="txEditId" value="" />
+        <div class="form-group">
+          <label for="txTypeSelect">Jenis Transaksi</label>
+          <select id="txTypeSelect" onchange="onTxDraftChange()">
+            <option value="in">Uang Masuk (+)</option>
+            <option value="out">Uang Keluar (−)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="txDesc">Keterangan</label>
+          <input type="text" id="txDesc" placeholder="Contoh: Dana BOS / Beli Kertas HVS" oninput="updateDuplicateWarningUI()" required />
+        </div>
+        <div class="form-group">
+          <label for="txAmount">Nominal (Rp)</label>
+          <input type="text" inputmode="numeric" id="txAmount" placeholder="Rp 0" oninput="onTxAmountInput(this)" required />
+        </div>
+        <div class="form-group">
+          <label for="txDate">Tanggal</label>
+          <input type="date" id="txDate" onchange="updateDuplicateWarningUI()" required />
+        </div>
+        <div class="form-group">
+          <label for="txCategory">Kategori (Opsional)</label>
+          <input type="text" id="txCategory" list="categorySuggestionsList" placeholder="Pilih di bawah atau ketik kategori baru..." oninput="renderCategoryChips()" />
+          <datalist id="categorySuggestionsList"></datalist>
+          <div id="categoryChipsContainer" class="category-chips"></div>
+        </div>
+        <div id="duplicateWarningBox" class="duplicate-warning hidden"></div>
+        <button type="submit" id="modalSubmitBtn" class="modal-submit in">Simpan Transaksi</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 1B: INPUT / EDIT CATATAN SEMENTARA ==================== -->
+  <div id="tempTxModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div id="tempModalTitle" class="modal-title temp">Catat Pengeluaran Sementara</div>
+        <button type="button" class="btn-close-modal" onclick="closeTempTxModal()">✕</button>
+      </div>
+      <form id="tempTxForm" class="modal-form">
+        <input type="hidden" id="tempEditId" value="" />
+        <div class="temp-info-banner">
+          Catatan sementara <strong>tidak mengurangi Saldo Kas Utama</strong> sampai Anda memindahkannya ke pengeluaran utama.
+        </div>
+        <div class="form-group">
+          <label for="tempDesc">Keterangan Pengeluaran Sementara</label>
+          <input type="text" id="tempDesc" placeholder="Contoh: Talangan konsumsi rapat / panjar kegiatan" required />
+        </div>
+        <div class="form-group">
+          <label for="tempAmount">Nominal (Rp)</label>
+          <input type="text" inputmode="numeric" id="tempAmount" placeholder="Rp 0" oninput="onAmountCurrencyInput(this)" required />
+        </div>
+        <div class="form-group">
+          <label for="tempDate">Tanggal Pencatatan Awal</label>
+          <input type="date" id="tempDate" required />
+        </div>
+        <div class="form-group">
+          <label for="tempCategory">Kategori (Opsional)</label>
+          <input type="text" id="tempCategory" placeholder="Contoh: Talangan / Konsumsi / Transport" />
+        </div>
+        <button type="submit" id="tempSubmitBtn" class="modal-submit temp">Simpan Catatan Sementara</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 1C: SELESAIKAN / PINDAHKAN CATATAN SEMENTARA ==================== -->
+  <div id="settleTempModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title in">Selesaikan Catatan Sementara</div>
+        <button type="button" class="btn-close-modal" onclick="closeSettleTempModal()">✕</button>
+      </div>
+      <form id="settleTempForm" class="modal-form">
+        <input type="hidden" id="settleTempId" value="" />
+        <div id="settleTempInfo" class="settle-summary-box"></div>
+
+        <div class="form-group">
+          <label>Pilih Cara Penyelesaian</label>
+          <label class="settle-option-card">
+            <input type="radio" name="settleMode" value="direct_paid" checked onchange="onSettleModeChange()" />
+            <div>
+              <div class="settle-option-title">1. Lunas Langsung (Tanpa Masuk Pengeluaran Utama)</div>
+              <div class="settle-option-desc">Talangan diganti tunai / diselesaikan terpisah sehingga Saldo Kas Utama tidak berubah.</div>
+            </div>
+          </label>
+          <label class="settle-option-card">
+            <input type="radio" name="settleMode" value="move_to_out" onchange="onSettleModeChange()" />
+            <div>
+              <div class="settle-option-title">2. Pindahkan ke Pengeluaran Utama (Uang Keluar)</div>
+              <div class="settle-option-desc">Menjadi tanggungan kas madrasah, tercatat di Riwayat Uang Keluar, dan memotong Saldo Kas Utama.</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label for="settleDateInput" id="settleDateLabel">Tanggal Pelunasan (Opsional)</label>
+          <input type="date" id="settleDateInput" />
+          <div class="settle-date-hint" id="settleDateHint">
+            Jika tidak diatur, otomatis menggunakan tanggal hari ini.
+          </div>
+        </div>
+
+        <button type="submit" id="settleSubmitBtn" class="modal-submit in">Konfirmasi Penyelesaian</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 2: REKAP WHATSAPP ==================== -->
+  <div id="waModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div id="waModalTitle" class="modal-title in">Kirim Rekap Uang Masuk (WA)</div>
+        <button type="button" class="btn-close-modal" onclick="closeWaModal()">✕</button>
+      </div>
+      <div class="modal-form">
+        <div class="wa-period-row">
+          <div class="form-group">
+            <label for="waStartDate">Dari Tanggal</label>
+            <input type="date" id="waStartDate" onchange="refreshWaPreview()" />
+          </div>
+          <div class="form-group">
+            <label for="waEndDate">Sampai Tanggal</label>
+            <input type="date" id="waEndDate" onchange="refreshWaPreview()" />
+          </div>
+        </div>
+
+        <div class="wa-template-box">
+          <div class="wa-template-header">
+            <span class="wa-template-label">Format Pesan WA (Tersimpan Otomatis)</span>
+            <div class="wa-template-actions">
+              <button type="button" class="btn-wa-tpl-toggle" id="btnToggleWaTemplate" onclick="toggleWaTemplateEditor()">Ubah Format</button>
+              <button type="button" class="btn-wa-tpl-reset" onclick="resetWaTemplateDefault()">Reset Default</button>
+            </div>
+          </div>
+
+          <div id="waTemplateEditor" class="wa-template-editor hidden">
+            <div class="form-group">
+              <label for="waTplHeader">Teks Pembuka</label>
+              <textarea id="waTplHeader" rows="2" oninput="onWaTemplateInput()"></textarea>
+            </div>
+            <div class="form-group">
+              <label for="waTplTotalLabel">Label Total</label>
+              <input type="text" id="waTplTotalLabel" oninput="onWaTemplateInput()" />
+            </div>
+            <div class="form-group">
+              <label for="waTplFooter">Teks Penutup (Opsional)</label>
+              <textarea id="waTplFooter" rows="2" placeholder="Contoh: Mohon dicek kembali." oninput="onWaTemplateInput()"></textarea>
+            </div>
+            <div class="wa-placeholder-hint">
+              Placeholder: <code>{jenis}</code>, <code>{akun}</code>, <code>{periode}</code>, <code>{total}</code>, <code>{jumlah}</code>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Pratinjau Pesan WhatsApp (Dapat Diedit Sebelum Kirim)</label>
+          <textarea id="waPreviewText" class="wa-preview-box" rows="10"></textarea>
+        </div>
+
+        <div class="wa-modal-actions">
+          <button type="button" class="btn-copy-wa" onclick="copyWaReport()">Salin Teks</button>
+          <button type="button" class="btn-send-wa" onclick="sendWaReport()">Kirim ke WhatsApp</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 3: PENGATURAN GOOGLE SHEET ==================== -->
+  <div id="sheetConfigModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title" style="color:#0f172a;">Koneksi Google Sheets</div>
+        <button type="button" class="btn-close-modal" onclick="closeSheetConfigModal()">✕</button>
+      </div>
+      <form id="sheetConfigForm" class="modal-form">
+        <p class="config-note">
+          Tempelkan <strong>URL Web App Google Apps Script</strong> Anda di bawah ini. Jika dikosongkan, aplikasi otomatis berjalan menggunakan penyimpanan lokal perangkat.
+        </p>
+        <div class="form-group">
+          <label for="gasUrlInput">URL Web App Google Apps Script</label>
+          <input type="url" id="gasUrlInput" placeholder="https://script.google.com/macros/s/...../exec" />
+        </div>
+        <button type="submit" class="modal-submit" style="background:#1d3566;">Simpan &amp; Uji Koneksi</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 4: EXPORT LAPORAN EXCEL ==================== -->
+  <div id="exportModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title" style="color:#0f172a;">Export Laporan (.xlsx)</div>
+        <button type="button" class="btn-close-modal" onclick="closeExportModal()">✕</button>
+      </div>
+      <form id="exportForm" class="modal-form">
+        <div class="form-group">
+          <label for="exportModeSelect">Jenis Laporan</label>
+          <select id="exportModeSelect" onchange="syncExportModeRadios()">
+            <option value="all">Semua Transaksi (Masuk &amp; Keluar)</option>
+            <option value="in">Hanya Uang Masuk</option>
+            <option value="out">Hanya Uang Keluar</option>
+            <option value="range">Rekap Rentang Periode</option>
+          </select>
+        </div>
+        <div class="wa-period-row">
+          <div class="form-group">
+            <label for="exportStartDate">Dari Tanggal</label>
+            <input type="date" id="exportStartDate" />
+          </div>
+          <div class="form-group">
+            <label for="exportEndDate">Sampai Tanggal</label>
+            <input type="date" id="exportEndDate" />
+          </div>
+        </div>
+        <button type="submit" class="modal-submit" style="background:#1d3566;">Unduh Excel (.xlsx)</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== TOAST NOTIFIKASI ==================== -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="./js/wa-report.js"></script>
+  <script src="./js/export-excel.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>
