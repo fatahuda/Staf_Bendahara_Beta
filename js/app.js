@@ -1,4 +1,4 @@
-const DEFAULT_GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbyHEak_Jna38rTvCnY1iFb86Z52dTYnTRgUHUDs_usGvpkBWdy5OzKX6HB8z0NJnt1l/exec";
+const DEFAULT_GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzPo7QwxAuYg56Ya2Iuy56g9NbhRp1pumeXOb3F1T9uMNcLh_EhfEKja8hk2jHO7Vzo/exec";
 
 const GAS_URL_STORAGE = "kas_gas_webapp_url_v3";
 const SESSION_KEY = "kas_app_session_v3";
