@@ -316,7 +316,7 @@
         <div>
           <h2>Riwayat Catatan Sementara</h2>
           <div class="mobile-overlay-sub">
-            Total Belum Lunas: <strong id="tempOverlayOpenTotal">Rp 0</strong>
+            Total sisa belum lunas: <strong id="tempOverlayOpenTotal">Rp 0</strong>
           </div>
         </div>
         <button type="button" class="btn-close-overlay" onclick="closeMobileTempOverlay()">✕ Tutup</button>
@@ -325,7 +325,7 @@
       <div class="temp-filter-tabs mobile-temp-tabs">
         <button type="button" class="temp-tab active" id="mobileTempTabOpen" onclick="setMobileTempCategory('open')">Belum Lunas</button>
         <button type="button" class="temp-tab" id="mobileTempTabAll" onclick="setMobileTempCategory('all')">Semua</button>
-        <button type="button" class="temp-tab" id="mobileTempTabSettled" onclick="setMobileTempCategory('settled')">Sudah Lunas / Dipindah</button>
+        <button type="button" class="temp-tab" id="mobileTempTabSettled" onclick="setMobileTempCategory('settled')">Sudah Lunas</button>
       </div>
 
       <div class="history-toolbar">
@@ -428,44 +428,73 @@
     </div>
   </div>
 
-  <!-- ==================== MODAL 1C: SELESAIKAN / PINDAHKAN CATATAN SEMENTARA ==================== -->
-  <div id="settleTempModal" class="modal-backdrop hidden">
-    <div class="modal-card">
+  <!-- ==================== MODAL 1C: SELESAIKAN / CICIL CATATAN SEMENTARA ==================== -->
+  <div id="settleTempModal" class="modal-backdrop settle-modal-backdrop hidden">
+    <div class="modal-card settle-modal-card">
+      <div class="modal-sheet-handle"></div>
       <div class="modal-header">
-        <div class="modal-title in">Selesaikan Catatan Sementara</div>
+        <div class="modal-title settle-title">Selesaikan Catatan</div>
         <button type="button" class="btn-close-modal" onclick="closeSettleTempModal()">✕</button>
       </div>
       <form id="settleTempForm" class="modal-form">
         <input type="hidden" id="settleTempId" value="" />
-        <div id="settleTempInfo" class="settle-summary-box"></div>
+        <div id="settleTempInfo" class="settle-hero-box"></div>
 
         <div class="form-group">
-          <label>Pilih Cara Penyelesaian</label>
-          <label class="settle-option-card">
-            <input type="radio" name="settleMode" value="direct_paid" checked onchange="onSettleModeChange()" />
-            <div>
-              <div class="settle-option-title">1. Lunas Langsung (Tanpa Masuk Pengeluaran Utama)</div>
-              <div class="settle-option-desc">Talangan diganti tunai / diselesaikan terpisah sehingga Saldo Kas Utama tidak berubah.</div>
-            </div>
-          </label>
-          <label class="settle-option-card">
-            <input type="radio" name="settleMode" value="move_to_out" onchange="onSettleModeChange()" />
-            <div>
-              <div class="settle-option-title">2. Pindahkan ke Pengeluaran Utama (Uang Keluar)</div>
-              <div class="settle-option-desc">Menjadi tanggungan kas madrasah, tercatat di Riwayat Uang Keluar, dan memotong Saldo Kas Utama.</div>
-            </div>
-          </label>
-        </div>
-
-        <div class="form-group">
-          <label for="settleDateInput" id="settleDateLabel">Tanggal Pelunasan (Opsional)</label>
-          <input type="date" id="settleDateInput" />
-          <div class="settle-date-hint" id="settleDateHint">
-            Jika tidak diatur, otomatis menggunakan tanggal hari ini.
+          <label>1. Berapa yang diselesaikan?</label>
+          <div class="settle-seg-tabs">
+            <button type="button" class="settle-seg-tab active" id="settleModeFull" onclick="setSettleAmountMode('full')">Lunasi Semua</button>
+            <button type="button" class="settle-seg-tab" id="settleModePartial" onclick="setSettleAmountMode('partial')">Cicil Sebagian</button>
           </div>
         </div>
 
-        <button type="submit" id="settleSubmitBtn" class="modal-submit in">Konfirmasi Penyelesaian</button>
+        <div id="settlePartialAmountBox" class="form-group hidden">
+          <label for="settlePartialAmountInput">Nominal cicilan</label>
+          <input type="text" inputmode="numeric" id="settlePartialAmountInput" class="settle-amount-input" placeholder="Rp 0" oninput="onSettleAmountInput(this)" />
+          <div class="settle-pct-row">
+            <button type="button" class="settle-pct-btn" onclick="applySettlePercent(25)">25%</button>
+            <button type="button" class="settle-pct-btn" onclick="applySettlePercent(50)">50%</button>
+            <button type="button" class="settle-pct-btn" onclick="applySettlePercent(75)">75%</button>
+          </div>
+          <div id="settleAmountError" class="settle-amount-error hidden"></div>
+        </div>
+
+        <div class="form-group">
+          <label>2. Dicatat ke mana?</label>
+          <div class="settle-dest-grid">
+            <label class="settle-dest-card direct">
+              <input type="radio" name="settleMode" value="direct_paid" checked onchange="onSettleModeChange()" />
+              <div class="settle-dest-title">✓ Lunas Langsung</div>
+              <div class="settle-dest-desc">Saldo kas tetap</div>
+            </label>
+            <label class="settle-dest-card move">
+              <input type="radio" name="settleMode" value="move_to_out" onchange="onSettleModeChange()" />
+              <div class="settle-dest-title">Pindah ke Uang Keluar</div>
+              <div class="settle-dest-desc">Saldo kas berkurang</div>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="settleDateInput" id="settleDateLabel">Tanggal (Opsional)</label>
+          <input type="date" id="settleDateInput" />
+          <div class="settle-date-hint" id="settleDateHint">
+            Jika kosong, otomatis menggunakan tanggal hari ini.
+          </div>
+        </div>
+
+        <div class="settle-preview-box">
+          <div class="settle-preview-row">
+            <span>Sisa tagihan</span>
+            <strong id="settlePreviewSisa" class="settle-preview-val">-</strong>
+          </div>
+          <div class="settle-preview-row">
+            <span>Saldo kas</span>
+            <strong id="settlePreviewSaldo" class="settle-preview-val">Tetap</strong>
+          </div>
+        </div>
+
+        <button type="submit" id="settleSubmitBtn" class="modal-submit settle-btn direct">Lunasi</button>
       </form>
     </div>
   </div>
