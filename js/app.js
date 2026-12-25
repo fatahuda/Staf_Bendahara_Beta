@@ -29,6 +29,11 @@ let autoSyncTimer = null;
 let isFlushingQueue = false;
 let acknowledgedDuplicateKey = "";
 
+// State UI fitur cicilan
+let expandedTempHistoryIds = new Set();
+let settleAmountMode = "full"; // "full" | "partial"
+let isSubmittingSettle = false;
+
 function getSheetUrl() {
   return (localStorage.getItem(GAS_URL_STORAGE) || DEFAULT_GAS_WEBAPP_URL || "").trim();
 }
@@ -148,6 +153,140 @@ function getAccountSlug(account) {
     .replace(/[^a-z0-9]/g, "_");
 }
 
+// ==================== HELPER CICILAN & DATA LAMA ====================
+function getItemPayments(item) {
+  if (!item) return [];
+  if (Array.isArray(item.payments)) return item.payments;
+  if (typeof item.payments_json === "string" && item.payments_json.trim()) {
+    try {
+      const parsed = JSON.parse(item.payments_json);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function getActivePayments(item) {
+  return getItemPayments(item).filter((p) => p && !p.void && (Number(p.amount) || 0) > 0);
+}
+
+function getPaidTotal(item) {
+  if (!item) return 0;
+  const active = getActivePayments(item);
+  if (active.length > 0) {
+    return active.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  }
+  // Kompatibilitas data lama tanpa payments_json yang sudah lunas
+  const allPayments = getItemPayments(item);
+  if (
+    allPayments.length === 0 &&
+    (item.status === "direct_paid" || item.status === "moved_out" || item.status === "settled_mixed")
+  ) {
+    return Number(item.amount) || 0;
+  }
+  return 0;
+}
+
+function getRemaining(item) {
+  if (!item) return 0;
+  const total = Math.max(0, Number(item.amount) || 0);
+  const allPayments = getItemPayments(item);
+  const active = getActivePayments(item);
+
+  // Data lama yang sudah lunas tanpa payments_json -> sisa 0
+  if (
+    allPayments.length === 0 &&
+    (item.status === "direct_paid" || item.status === "moved_out" || item.status === "settled_mixed")
+  ) {
+    return 0;
+  }
+
+  const paid = active.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  return Math.max(0, total - paid);
+}
+
+function getPaymentTxIdSet() {
+  const set = new Set();
+  tempExpenses.forEach((item) => {
+    const payments = getItemPayments(item);
+    payments.forEach((p) => {
+      if (p && p.mode === "move_to_out" && p.tx_id) {
+        set.add(String(p.tx_id));
+      }
+    });
+    if (item && item.moved_tx_id && payments.length > 0) {
+      set.add(String(item.moved_tx_id));
+    }
+  });
+  return set;
+}
+
+function isTxLinkedToInstallment(txId) {
+  const idClean = String(txId || "").trim();
+  if (!idClean) return false;
+  return getPaymentTxIdSet().has(idClean);
+}
+
+function toggleTempHistory(id, event) {
+  if (event) {
+    const tag = event.target.closest("button, input, label, a");
+    if (tag) return;
+  }
+  const key = String(id);
+  if (expandedTempHistoryIds.has(key)) {
+    expandedTempHistoryIds.delete(key);
+  } else {
+    expandedTempHistoryIds.add(key);
+  }
+  renderTempExpenses();
+}
+
+function computeStatusForTemp(item) {
+  const total = Math.max(0, Number(item.amount) || 0);
+  const allPayments = getItemPayments(item);
+  const active = getActivePayments(item);
+
+  if (active.length === 0) {
+    if (allPayments.length === 0 && (item.status === "direct_paid" || item.status === "moved_out")) {
+      return { status: item.status, settled_date: item.settled_date || "" };
+    }
+    return { status: "open", settled_date: "" };
+  }
+
+  const paidSum = active.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  if (paidSum < total) {
+    return { status: "open", settled_date: "" };
+  }
+
+  const hasDirect = active.some((p) => p.mode === "direct_paid");
+  const hasMove = active.some((p) => p.mode === "move_to_out");
+  let status = "direct_paid";
+  if (hasDirect && hasMove) status = "settled_mixed";
+  else if (hasMove) status = "moved_out";
+
+  const latestDate =
+    active
+      .map((p) => String(p.date || "").slice(0, 10))
+      .filter(Boolean)
+      .sort()
+      .pop() || getTodayIsoDate();
+
+  return { status, settled_date: latestDate };
+}
+
+function getCurrentCashBalance() {
+  const totalIn = transactions
+    .filter((t) => t.type === "in")
+    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+  const totalOut = transactions
+    .filter((t) => t.type === "out")
+    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+  return totalIn - totalOut;
+}
+
+// ==================== KATEGORI & DUPLIKAT ====================
 function getCategorySuggestions() {
   const seenLower = new Set();
   const result = [];
@@ -301,6 +440,7 @@ function onTxAmountInput(inputEl) {
   updateDuplicateWarningUI();
 }
 
+// ==================== STORAGE & SYNC QUEUE ====================
 function getTxStorageKey(account) {
   return "kas_app_tx_v3_" + getAccountSlug(account);
 }
@@ -544,6 +684,7 @@ function showToast(msg) {
   }, 3200);
 }
 
+// ==================== AUTH & ACCOUNT ====================
 function switchAuthTab(tab) {
   const isLogin = tab === "login";
   document.getElementById("authTabLogin").classList.toggle("active", isLogin);
@@ -815,6 +956,7 @@ function logoutAccount() {
   transactions = [];
   tempExpenses = [];
   syncQueue = [];
+  expandedTempHistoryIds.clear();
   if (typeof cloneDefaultTemplates === "function") {
     waTemplates = cloneDefaultTemplates();
     waTemplatesUpdatedAt = "";
@@ -891,43 +1033,114 @@ function resetMobileTempFilters() {
   renderMobileTempOverlay();
 }
 
+// ==================== KARTU CATATAN SEMENTARA + RIWAYAT CICILAN ====================
 function buildTempItemCardHtml(item) {
-  const isOpen = item.status === "open";
+  const totalAmount = Math.max(0, Number(item.amount) || 0);
+  const allPayments = getItemPayments(item);
+  const activePayments = getActivePayments(item);
+  const paidTotal = getPaidTotal(item);
+  const remaining = getRemaining(item);
+  const isOpen = remaining > 0;
+  const pct = totalAmount > 0 ? Math.min(100, Math.round((paidTotal / totalAmount) * 100)) : 0;
+  const isOverpaid = paidTotal > totalAmount;
+
   let statusLabel = "Belum Lunas";
   let statusClass = "open";
-  let statusDetail = `Dicatat: ${formatDisplayDate(item.initial_date)}`;
-
-  if (item.status === "direct_paid") {
-    statusLabel = "Lunas Langsung";
-    statusClass = "direct_paid";
-    statusDetail = `Dicatat: ${formatDisplayDate(item.initial_date)} • Lunas: ${formatDisplayDate(item.settled_date)}`;
-  } else if (item.status === "moved_out") {
-    statusLabel = "Pindah ke Keluar Utama";
-    statusClass = "moved_out";
-    statusDetail = `Dicatat: ${formatDisplayDate(item.initial_date)} • Tgl Keluar: ${formatDisplayDate(item.settled_date)}`;
+  if (!isOpen) {
+    if (item.status === "settled_mixed") {
+      statusLabel = "Lunas Campuran";
+      statusClass = "settled_mixed";
+    } else if (item.status === "moved_out") {
+      statusLabel = "Pindah ke Keluar Utama";
+      statusClass = "moved_out";
+    } else {
+      statusLabel = "Lunas Langsung";
+      statusClass = "direct_paid";
+    }
+  } else if (activePayments.length > 0) {
+    statusLabel = `Dicicil ${activePayments.length}×`;
+    statusClass = "partial";
   }
 
   const catText = item.category ? ` • ${item.category}` : "";
+  const isExpanded = expandedTempHistoryIds.has(String(item.id));
+  const hasPaymentsHistory = allPayments.length > 0;
+
+  let progressText = "Belum ada pembayaran";
+  if (paidTotal > 0 && isOpen) {
+    progressText = `Terbayar ${formatRupiah(paidTotal)} / ${formatRupiah(totalAmount)}`;
+  } else if (!isOpen) {
+    progressText = `Lunas ${formatRupiah(totalAmount)}${item.settled_date ? " • " + formatDisplayDate(item.settled_date) : ""}`;
+  }
+
+  const historyRowsHtml = hasPaymentsHistory
+    ? allPayments
+        .map((p) => {
+          const isVoid = Boolean(p.void);
+          const modeLabel = p.mode === "move_to_out" ? "Pindah ke Keluar" : "Lunas Langsung";
+          return `
+            <div class="temp-pay-row ${isVoid ? "voided" : ""}">
+              <div class="temp-pay-info">
+                <div class="temp-pay-amount">${formatRupiah(p.amount)}${isVoid ? ' <span class="void-badge">Dibatalkan</span>' : ""}</div>
+                <div class="temp-pay-meta">${escapeHtml(formatDisplayDate(p.date))} · ${modeLabel}</div>
+              </div>
+              ${
+                !isVoid
+                  ? `<button type="button" class="btn-void-pay" onclick="voidTempPayment('${escapeHtml(item.id)}', '${escapeHtml(p.id)}')">Batalkan</button>`
+                  : ""
+              }
+            </div>
+          `;
+        })
+        .join("")
+    : "";
+
+  const overpaidWarningHtml = isOverpaid
+    ? `<div class="temp-overpaid-warning">⚠️ Total pembayaran (${formatRupiah(paidTotal)}) melebihi nominal catatan (${formatRupiah(totalAmount)}). Batalkan salah satu cicilan yang berlebih.</div>`
+    : "";
 
   return `
-    <div class="temp-tx-item ${isOpen ? "" : "settled"}">
+    <div class="temp-tx-item ${isOpen ? (activePayments.length > 0 ? "is-partial" : "") : "settled"}" onclick="toggleTempHistory('${escapeHtml(item.id)}', event)">
       <div class="temp-tx-top">
         <div class="temp-tx-main-info">
           <div class="temp-tx-title">${escapeHtml(item.description)}</div>
-          <div class="temp-tx-sub">${escapeHtml(statusDetail + catText)}</div>
-          <span class="temp-status-pill ${statusClass}">${statusLabel}</span>
+          <div class="temp-tx-sub">Dicatat ${escapeHtml(formatDisplayDate(item.initial_date) + catText)}</div>
         </div>
-        <div class="temp-tx-nominal">${formatRupiah(item.amount)}</div>
+        <div class="temp-tx-nominal-wrap">
+          <div class="temp-tx-nominal">${formatRupiah(isOpen ? remaining : totalAmount)}</div>
+          <div class="temp-tx-nominal-caption">${isOpen ? "sisa tagihan" : "total"}</div>
+        </div>
       </div>
+
+      <div class="temp-progress-track">
+        <div class="temp-progress-fill" style="width:${pct}%"></div>
+      </div>
+
+      <div class="temp-progress-meta-row">
+        <span class="temp-progress-text">${escapeHtml(progressText)}</span>
+        <span class="temp-status-pill ${statusClass}">${escapeHtml(statusLabel)}</span>
+      </div>
+
+      ${overpaidWarningHtml}
+
       <div class="temp-tx-actions">
         ${
           isOpen
-            ? `<button type="button" class="btn-settle-temp" onclick="openSettleTempModal('${escapeHtml(item.id)}')">Selesaikan / Pindah</button>
+            ? `<button type="button" class="btn-settle-temp" onclick="openSettleTempModal('${escapeHtml(item.id)}')">Selesaikan / Cicil</button>
                <button type="button" class="btn-edit-tx" onclick="openEditTempTxModal('${escapeHtml(item.id)}')">Edit</button>`
             : ""
         }
         <button type="button" class="btn-del-tx" onclick="deleteTempTx('${escapeHtml(item.id)}')">Hapus</button>
       </div>
+
+      ${
+        hasPaymentsHistory
+          ? `<div class="temp-pay-history ${isExpanded ? "" : "hidden"}">
+               <div class="temp-pay-history-title">Riwayat cicilan</div>
+               ${historyRowsHtml}
+             </div>`
+          : ""
+      }
     </div>
   `;
 }
@@ -939,8 +1152,8 @@ function renderMobileTempOverlay() {
   const resetBtn = document.getElementById("btnResetMobileTempFilter");
   if (!listEl) return;
 
-  const openItems = tempExpenses.filter((item) => item.status === "open");
-  const openTotal = openItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+  const openItems = tempExpenses.filter((item) => getRemaining(item) > 0);
+  const openTotal = openItems.reduce((sum, item) => sum + getRemaining(item), 0);
   if (openTotalEl) openTotalEl.textContent = formatRupiah(openTotal);
 
   const q = String(document.getElementById("mobileTempSearchInput")?.value || "").trim().toLowerCase();
@@ -951,15 +1164,23 @@ function renderMobileTempOverlay() {
   resetBtn?.classList.toggle("hidden", !hasFilter);
 
   const filtered = tempExpenses.filter((item) => {
-    if (mobileTempCategory === "open" && item.status !== "open") return false;
-    if (mobileTempCategory === "settled" && item.status === "open") return false;
+    const rem = getRemaining(item);
+    if (mobileTempCategory === "open" && rem <= 0) return false;
+    if (mobileTempCategory === "settled" && rem > 0) return false;
 
     const itemDate = String(item.initial_date || "").slice(0, 10);
     if (startDate && itemDate && itemDate < startDate) return false;
     if (endDate && itemDate && itemDate > endDate) return false;
 
     if (q) {
-      const hay = [item.description || "", item.category || "", item.initial_date || "", formatDisplayDate(item.initial_date), item.settled_date || "", formatDisplayDate(item.settled_date)]
+      const hay = [
+        item.description || "",
+        item.category || "",
+        item.initial_date || "",
+        formatDisplayDate(item.initial_date),
+        item.settled_date || "",
+        formatDisplayDate(item.settled_date)
+      ]
         .join(" ")
         .toLowerCase();
       if (!hay.includes(q)) return false;
@@ -1003,6 +1224,7 @@ document.addEventListener("click", function () {
   document.getElementById("accountDropdown")?.classList.add("hidden");
 });
 
+// ==================== MODAL TRANSAKSI UTAMA ====================
 function syncTxModalAccent() {
   const type = document.getElementById("txTypeSelect").value;
   const isEdit = Boolean(document.getElementById("txEditId").value);
@@ -1026,6 +1248,8 @@ function openTxModal(type) {
   document.getElementById("txEditId").value = "";
   document.getElementById("txTypeSelect").value = type === "out" ? "out" : "in";
   document.getElementById("txDate").value = getTodayIsoDate();
+  document.getElementById("txAmount").disabled = false;
+  document.getElementById("txTypeSelect").disabled = false;
   document.getElementById("modalSubmitBtn").textContent = "Simpan Transaksi";
   syncTxModalAccent();
   renderCategoryChips();
@@ -1042,6 +1266,8 @@ function openEditTxModal(id) {
     return;
   }
 
+  const isLinked = isTxLinkedToInstallment(target.id);
+
   acknowledgedDuplicateKey = "";
   document.getElementById("txForm").reset();
   document.getElementById("txEditId").value = target.id;
@@ -1051,10 +1277,19 @@ function openEditTxModal(id) {
   document.getElementById("txAmount").value = formatInputRupiah(target.amount);
   document.getElementById("txDate").value =
     String(target.tx_date || "").slice(0, 10) || getTodayIsoDate();
+
+  // Transaksi hasil cicilan tidak boleh diubah nominal/jenisnya dari Riwayat
+  document.getElementById("txAmount").disabled = isLinked;
+  document.getElementById("txTypeSelect").disabled = isLinked;
+
   document.getElementById("modalSubmitBtn").textContent = "Simpan Perubahan";
   syncTxModalAccent();
   renderCategoryChips();
   updateDuplicateWarningUI();
+
+  if (isLinked) {
+    showToast("Nominal transaksi hasil cicilan terkunci. Batalkan dari riwayat cicilan jika perlu koreksi.");
+  }
 
   document.getElementById("txModal").classList.remove("hidden");
   document.getElementById("txDesc").focus();
@@ -1062,6 +1297,8 @@ function openEditTxModal(id) {
 
 function closeTxModal() {
   acknowledgedDuplicateKey = "";
+  document.getElementById("txAmount").disabled = false;
+  document.getElementById("txTypeSelect").disabled = false;
   document.getElementById("txModal").classList.add("hidden");
 }
 
@@ -1070,10 +1307,15 @@ document.getElementById("txForm")?.addEventListener("submit", async function (e)
   if (!currentAccount) return;
 
   const editId = document.getElementById("txEditId").value.trim();
-  const type = document.getElementById("txTypeSelect").value;
+  const isLinked = editId && isTxLinkedToInstallment(editId);
+  const existingTx = editId ? transactions.find((t) => String(t.id) === editId) : null;
+
+  const type = isLinked && existingTx ? existingTx.type : document.getElementById("txTypeSelect").value;
   const description = document.getElementById("txDesc").value.trim();
   const category = document.getElementById("txCategory").value.trim();
-  const amount = parseRupiahInput(document.getElementById("txAmount").value);
+  const amount = isLinked && existingTx
+    ? Number(existingTx.amount) || 0
+    : parseRupiahInput(document.getElementById("txAmount").value);
   const tx_date = document.getElementById("txDate").value;
 
   if (!description || !amount || amount <= 0 || !tx_date) {
@@ -1152,6 +1394,10 @@ document.getElementById("txForm")?.addEventListener("submit", async function (e)
 });
 
 async function deleteTx(id) {
+  if (isTxLinkedToInstallment(id)) {
+    showToast("Transaksi hasil cicilan tidak dapat dihapus dari Riwayat. Batalkan melalui riwayat cicilan pada Catatan Sementara.");
+    return;
+  }
   if (!confirm("Hapus transaksi ini?")) return;
   transactions = transactions.filter((item) => item.id !== id);
   saveTransactionsLocal();
@@ -1173,7 +1419,11 @@ async function deleteTx(id) {
 
 async function clearAllTransactions() {
   document.getElementById("accountDropdown").classList.add("hidden");
-  if (!confirm("Hapus SEMUA riwayat transaksi pada akun ini?")) return;
+  const hasAnyTempPayments = tempExpenses.some((item) => getActivePayments(item).length > 0);
+  const confirmMsg = hasAnyTempPayments
+    ? "Hapus SEMUA riwayat transaksi pada akun ini?\n\nCatatan: Data cicilan pada Catatan Sementara TIDAK ikut terhapus."
+    : "Hapus SEMUA riwayat transaksi pada akun ini?";
+  if (!confirm(confirmMsg)) return;
   transactions = [];
   saveTransactionsLocal();
   enqueueSyncOperation({
@@ -1191,7 +1441,7 @@ async function clearAllTransactions() {
   }
 }
 
-// ==================== CATATAN SEMENTARA UANG KELUAR ====================
+// ==================== CATATAN SEMENTARA UANG KELUAR & CICILAN ====================
 function setTempFilter(mode) {
   activeTempFilter = mode === "all" ? "all" : "open";
   document.getElementById("tempTabOpenDesktop")?.classList.toggle("active", activeTempFilter === "open");
@@ -1251,7 +1501,14 @@ document.getElementById("tempTxForm")?.addEventListener("submit", async function
   if (editId) {
     const idx = tempExpenses.findIndex((item) => String(item.id) === editId);
     if (idx === -1) return;
-    tempExpenses[idx] = {
+
+    const alreadyPaid = getPaidTotal(tempExpenses[idx]);
+    if (amount < alreadyPaid) {
+      showToast(`Nominal catatan tidak boleh lebih kecil dari yang sudah dibayar (${formatRupiah(alreadyPaid)}).`);
+      return;
+    }
+
+    const updatedItem = {
       ...tempExpenses[idx],
       user_id: currentAccount.id,
       description,
@@ -1260,6 +1517,11 @@ document.getElementById("tempTxForm")?.addEventListener("submit", async function
       initial_date,
       updated_at: new Date().toISOString()
     };
+    const nextStatus = computeStatusForTemp(updatedItem);
+    updatedItem.status = nextStatus.status;
+    updatedItem.settled_date = nextStatus.settled_date;
+
+    tempExpenses[idx] = updatedItem;
     saveTempExpensesLocal();
     enqueueSyncOperation({ action: "upsert_temp_expense", temp_expense: tempExpenses[idx] });
     renderTempExpenses();
@@ -1279,6 +1541,7 @@ document.getElementById("tempTxForm")?.addEventListener("submit", async function
     status: "open",
     settled_date: "",
     moved_tx_id: "",
+    payments: [],
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString()
   };
@@ -1292,129 +1555,372 @@ document.getElementById("tempTxForm")?.addEventListener("submit", async function
   if (getSheetUrl() && currentAccount.mode === "sheet") await flushSyncQueue(false);
 });
 
+// ==================== MODAL PENYELESAIAN / CICILAN ====================
 function openSettleTempModal(id) {
   const target = tempExpenses.find((item) => String(item.id) === String(id));
-  if (!target || target.status !== "open") return;
+  if (!target) return;
+  const remaining = getRemaining(target);
+  if (remaining <= 0) return;
 
+  isSubmittingSettle = false;
   document.getElementById("settleTempForm").reset();
   document.getElementById("settleTempId").value = target.id;
+
+  const totalAmount = Math.max(0, Number(target.amount) || 0);
+  const paidTotal = getPaidTotal(target);
+  const pct = totalAmount > 0 ? Math.min(100, Math.round((paidTotal / totalAmount) * 100)) : 0;
+
   document.getElementById("settleTempInfo").innerHTML = `
-    <div><strong>${escapeHtml(target.description)}</strong></div>
-    <div>Nominal: <strong>${formatRupiah(target.amount)}</strong> • Dicatat awal: <strong>${escapeHtml(formatDisplayDate(target.initial_date))}</strong></div>
+    <div class="settle-hero-title">${escapeHtml(target.description)}</div>
+    <div class="settle-hero-stats">
+      <div class="settle-hero-stat">
+        <span>Total</span>
+        <strong>${formatRupiah(totalAmount)}</strong>
+      </div>
+      <div class="settle-hero-stat">
+        <span>Dibayar</span>
+        <strong>${formatRupiah(paidTotal)}</strong>
+      </div>
+      <div class="settle-hero-stat sisa">
+        <span>Sisa</span>
+        <strong>${formatRupiah(remaining)}</strong>
+      </div>
+    </div>
+    <div class="settle-hero-progress">
+      <div class="settle-hero-progress-fill" style="width:${pct}%"></div>
+    </div>
   `;
+
+  settleAmountMode = "full";
+  document.getElementById("settleModeFull")?.classList.add("active");
+  document.getElementById("settleModePartial")?.classList.remove("active");
+  document.getElementById("settlePartialAmountBox")?.classList.add("hidden");
+
+  const amountInput = document.getElementById("settlePartialAmountInput");
+  if (amountInput) amountInput.value = formatInputRupiah(remaining);
 
   const modeDirectRadio = document.querySelector('input[name="settleMode"][value="direct_paid"]');
   if (modeDirectRadio) modeDirectRadio.checked = true;
 
   document.getElementById("settleDateInput").value = "";
-  onSettleModeChange();
+  updateSettlePreviewUI();
   document.getElementById("settleTempModal").classList.remove("hidden");
 }
 
 function closeSettleTempModal() {
+  isSubmittingSettle = false;
   document.getElementById("settleTempModal")?.classList.add("hidden");
 }
 
-function onSettleModeChange() {
+function setSettleAmountMode(mode) {
+  settleAmountMode = mode === "partial" ? "partial" : "full";
+  const isPartial = settleAmountMode === "partial";
+  document.getElementById("settleModeFull")?.classList.toggle("active", !isPartial);
+  document.getElementById("settleModePartial")?.classList.toggle("active", isPartial);
+  document.getElementById("settlePartialAmountBox")?.classList.toggle("hidden", !isPartial);
+
   const id = document.getElementById("settleTempId").value;
   const target = tempExpenses.find((item) => String(item.id) === String(id));
+  const remaining = target ? getRemaining(target) : 0;
+  const amountInput = document.getElementById("settlePartialAmountInput");
+
+  if (!isPartial && amountInput) {
+    amountInput.value = formatInputRupiah(remaining);
+  } else if (isPartial && amountInput) {
+    const currentVal = parseRupiahInput(amountInput.value);
+    if (!currentVal || currentVal >= remaining) {
+      amountInput.value = "";
+    }
+    amountInput.focus();
+  }
+
+  updateSettlePreviewUI();
+}
+
+function applySettlePercent(pct) {
+  const id = document.getElementById("settleTempId").value;
+  const target = tempExpenses.find((item) => String(item.id) === String(id));
+  if (!target) return;
+  const remaining = getRemaining(target);
+  const calc = Math.round((remaining * Number(pct)) / 100);
+  const amountInput = document.getElementById("settlePartialAmountInput");
+  if (amountInput) {
+    amountInput.value = formatInputRupiah(Math.max(1, Math.min(remaining, calc)));
+  }
+  if (settleAmountMode !== "partial") {
+    settleAmountMode = "partial";
+    document.getElementById("settleModeFull")?.classList.remove("active");
+    document.getElementById("settleModePartial")?.classList.add("active");
+    document.getElementById("settlePartialAmountBox")?.classList.remove("hidden");
+  }
+  updateSettlePreviewUI();
+}
+
+function onSettleAmountInput(inputEl) {
+  onAmountCurrencyInput(inputEl);
+  updateSettlePreviewUI();
+}
+
+function onSettleModeChange() {
+  updateSettlePreviewUI();
+}
+
+function updateSettlePreviewUI() {
+  const id = document.getElementById("settleTempId").value;
+  const target = tempExpenses.find((item) => String(item.id) === String(id));
+  if (!target) return;
+
+  const remaining = getRemaining(target);
   const mode = document.querySelector('input[name="settleMode"]:checked')?.value || "direct_paid";
+  const isPartial = settleAmountMode === "partial";
+  const rawInputAmount = parseRupiahInput(document.getElementById("settlePartialAmountInput")?.value);
+  const payAmount = isPartial ? rawInputAmount : remaining;
+
+  const errorEl = document.getElementById("settleAmountError");
+  const btnEl = document.getElementById("settleSubmitBtn");
   const labelEl = document.getElementById("settleDateLabel");
   const hintEl = document.getElementById("settleDateHint");
-  const btnEl = document.getElementById("settleSubmitBtn");
+  const afterSisaEl = document.getElementById("settlePreviewSisa");
+  const afterSaldoEl = document.getElementById("settlePreviewSaldo");
+
+  let isInvalid = false;
+  if (payAmount <= 0) {
+    isInvalid = isPartial;
+    if (errorEl) {
+      errorEl.textContent = isPartial ? "Masukkan nominal cicilan lebih dari Rp 0." : "";
+      errorEl.classList.toggle("hidden", !isPartial);
+    }
+  } else if (payAmount > remaining) {
+    isInvalid = true;
+    if (errorEl) {
+      errorEl.textContent = `Nominal tidak boleh melebihi sisa tagihan (${formatRupiah(remaining)}).`;
+      errorEl.classList.remove("hidden");
+    }
+  } else {
+    if (errorEl) {
+      errorEl.textContent = "";
+      errorEl.classList.add("hidden");
+    }
+  }
+
+  const nextRemaining = Math.max(0, remaining - (payAmount > 0 && payAmount <= remaining ? payAmount : 0));
+  if (afterSisaEl) {
+    afterSisaEl.textContent = `${formatRupiah(remaining)} → ${formatRupiah(nextRemaining)}`;
+  }
+
+  if (afterSaldoEl) {
+    if (mode === "move_to_out" && payAmount > 0 && payAmount <= remaining) {
+      const curSaldo = getCurrentCashBalance();
+      afterSaldoEl.textContent = `${formatRupiah(curSaldo)} → ${formatRupiah(curSaldo - payAmount)}`;
+      afterSaldoEl.className = "settle-preview-val out";
+    } else {
+      afterSaldoEl.textContent = "Tetap";
+      afterSaldoEl.className = "settle-preview-val";
+    }
+  }
 
   if (mode === "move_to_out") {
-    const fallbackInitDate = target?.initial_date || getTodayIsoDate();
-    if (labelEl) labelEl.textContent = "Tanggal Transaksi Uang Keluar (Opsional)";
+    const defaultDate = isPartial ? getTodayIsoDate() : (target.initial_date || getTodayIsoDate());
+    if (labelEl) labelEl.textContent = "Tanggal Uang Keluar (Opsional)";
     if (hintEl) {
-      hintEl.textContent = `Jika tidak diatur/dikosongkan, otomatis memakai tanggal pencatatan awal (${formatDisplayDate(fallbackInitDate)}).`;
-    }
-    if (btnEl) {
-      btnEl.textContent = "Lunasi & Pindahkan ke Keluar Utama";
-      btnEl.style.background = "var(--blue-btn)";
+      hintEl.textContent = isPartial
+        ? `Jika kosong, otomatis memakai hari ini (${formatDisplayDate(defaultDate)}).`
+        : `Jika kosong, otomatis memakai tanggal catatan awal (${formatDisplayDate(defaultDate)}).`;
     }
   } else {
     const today = getTodayIsoDate();
-    if (labelEl) labelEl.textContent = "Tanggal Pelunasan / Pengembalian (Opsional)";
-    if (hintEl) {
-      hintEl.textContent = `Jika tidak diatur/dikosongkan, otomatis memakai tanggal hari ini (${today}).`;
-    }
-    if (btnEl) {
-      btnEl.textContent = "Tandai Lunas (Selesai)";
-      btnEl.style.background = "var(--wa-btn)";
+    if (labelEl) labelEl.textContent = "Tanggal Pelunasan (Opsional)";
+    if (hintEl) hintEl.textContent = `Jika kosong, otomatis memakai hari ini (${formatDisplayDate(today)}).`;
+  }
+
+  if (btnEl) {
+    btnEl.disabled = isInvalid || isSubmittingSettle || payAmount <= 0;
+    const isFullPayNow = !isPartial || payAmount === remaining;
+    if (mode === "move_to_out") {
+      btnEl.textContent = isFullPayNow
+        ? `Pindahkan ${formatRupiah(payAmount > 0 ? payAmount : remaining)}`
+        : `Pindahkan Cicilan ${formatRupiah(payAmount)}`;
+      btnEl.className = "modal-submit settle-btn move";
+    } else {
+      btnEl.textContent = isFullPayNow
+        ? `Lunasi ${formatRupiah(payAmount > 0 ? payAmount : remaining)}`
+        : `Bayar Cicilan ${formatRupiah(payAmount)}`;
+      btnEl.className = "modal-submit settle-btn direct";
     }
   }
 }
 
 document.getElementById("settleTempForm")?.addEventListener("submit", async function (e) {
   e.preventDefault();
-  if (!currentAccount) return;
+  if (!currentAccount || isSubmittingSettle) return;
 
   const id = document.getElementById("settleTempId").value.trim();
   const idx = tempExpenses.findIndex((item) => String(item.id) === id);
   if (idx === -1) return;
 
   const target = tempExpenses[idx];
+  const remaining = getRemaining(target);
   const mode = document.querySelector('input[name="settleMode"]:checked')?.value || "direct_paid";
-  const pickedDate = String(document.getElementById("settleDateInput").value || "").trim();
+  const isPartial = settleAmountMode === "partial";
+  const payAmount = isPartial
+    ? parseRupiahInput(document.getElementById("settlePartialAmountInput")?.value)
+    : remaining;
 
-  if (mode === "direct_paid") {
-    const finalDate = pickedDate || getTodayIsoDate();
-    tempExpenses[idx] = {
-      ...target,
-      user_id: currentAccount.id,
-      status: "direct_paid",
-      settled_date: finalDate,
-      updated_at: new Date().toISOString()
-    };
-    saveTempExpensesLocal();
-    enqueueSyncOperation({ action: "upsert_temp_expense", temp_expense: tempExpenses[idx] });
-    renderTempExpenses();
-    closeSettleTempModal();
-    showToast(`Catatan sementara lunas (${formatShortDate(finalDate)}) tanpa masuk pengeluaran utama.`);
-    if (getSheetUrl() && currentAccount.mode === "sheet") await flushSyncQueue(false);
+  if (!payAmount || payAmount <= 0 || payAmount > remaining) {
+    showToast("Nominal cicilan tidak valid.");
     return;
   }
 
-  const finalTxDate = pickedDate || target.initial_date || getTodayIsoDate();
-  const newOutTx = {
-    id: "tx_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-    user_id: currentAccount.id,
-    type: "out",
-    description: target.description,
-    category: target.category || "Tanggungan Madrasah",
-    amount: Number(target.amount) || 0,
-    tx_date: finalTxDate,
-    created_at: new Date().toISOString()
-  };
+  const pickedDate = String(document.getElementById("settleDateInput").value || "").trim();
+  const finalDate =
+    pickedDate ||
+    (mode === "move_to_out" && !isPartial ? (target.initial_date || getTodayIsoDate()) : getTodayIsoDate());
 
-  transactions.unshift(newOutTx);
-  saveTransactionsLocal();
-  enqueueSyncOperation({ action: "add_transaction", transaction: newOutTx });
+  // Kunci tombol agar tidak terkirim dua kali
+  isSubmittingSettle = true;
+  const submitBtn = document.getElementById("settleSubmitBtn");
+  if (submitBtn) submitBtn.disabled = true;
 
-  tempExpenses[idx] = {
+  try {
+    const payId = "pay_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+    const txId = mode === "move_to_out" ? "tx_" + payId : "";
+    const existingPayments = getItemPayments(target);
+    const activeCount = existingPayments.filter((p) => p && !p.void).length;
+    const isFullSettlement = payAmount === remaining && activeCount === 0;
+
+    const newPayment = {
+      id: payId,
+      date: finalDate,
+      amount: payAmount,
+      mode,
+      tx_id: txId,
+      created_at: new Date().toISOString(),
+      void: false
+    };
+
+    const nextPayments = [...existingPayments, newPayment];
+    const nextItem = {
+      ...target,
+      user_id: currentAccount.id,
+      payments: nextPayments,
+      updated_at: new Date().toISOString()
+    };
+
+    const nextStatus = computeStatusForTemp(nextItem);
+    nextItem.status = nextStatus.status;
+    nextItem.settled_date = nextStatus.settled_date;
+
+    if (mode === "move_to_out") {
+      const txDesc = isFullSettlement
+        ? target.description
+        : `${target.description} (Cicilan ke-${activeCount + 1})`;
+      const newOutTx = {
+        id: txId,
+        user_id: currentAccount.id,
+        type: "out",
+        description: txDesc,
+        category: target.category || "Tanggungan Madrasah",
+        amount: payAmount,
+        tx_date: finalDate,
+        created_at: new Date().toISOString()
+      };
+      nextItem.moved_tx_id = nextItem.moved_tx_id || txId;
+
+      transactions.unshift(newOutTx);
+      saveTransactionsLocal();
+      enqueueSyncOperation({ action: "add_transaction", transaction: newOutTx });
+    }
+
+    tempExpenses[idx] = nextItem;
+    saveTempExpensesLocal();
+    enqueueSyncOperation({ action: "upsert_temp_expense", temp_expense: nextItem });
+
+    renderAll();
+    closeSettleTempModal();
+
+    if (nextItem.status === "open") {
+      showToast(
+        mode === "move_to_out"
+          ? `Cicilan ${formatRupiah(payAmount)} dipindah ke Uang Keluar. Sisa ${formatRupiah(remaining - payAmount)}.`
+          : `Cicilan ${formatRupiah(payAmount)} dicatat (Lunas Langsung). Sisa ${formatRupiah(remaining - payAmount)}.`
+      );
+    } else {
+      showToast(
+        mode === "move_to_out"
+          ? `Catatan lunas & dipindah ke Uang Keluar (tgl ${formatShortDate(finalDate)}).`
+          : `Catatan sementara lunas (tgl ${formatShortDate(finalDate)}).`
+      );
+    }
+
+    if (getSheetUrl() && currentAccount.mode === "sheet") {
+      await flushSyncQueue(false);
+    }
+  } finally {
+    isSubmittingSettle = false;
+  }
+});
+
+async function voidTempPayment(tempId, payId) {
+  if (!currentAccount) return;
+  const idx = tempExpenses.findIndex((item) => String(item.id) === String(tempId));
+  if (idx === -1) return;
+
+  const target = tempExpenses[idx];
+  const payments = getItemPayments(target);
+  const pIdx = payments.findIndex((p) => String(p.id) === String(payId));
+  if (pIdx === -1 || payments[pIdx].void) return;
+
+  const payment = payments[pIdx];
+  const confirmText =
+    payment.mode === "move_to_out"
+      ? `Batalkan cicilan ${formatRupiah(payment.amount)}? Transaksi Uang Keluar terkait juga akan dihapus.`
+      : `Batalkan cicilan ${formatRupiah(payment.amount)}?`;
+  if (!confirm(confirmText)) return;
+
+  const updatedPayments = payments.map((p, i) => (i === pIdx ? { ...p, void: true } : p));
+  const nextItem = {
     ...target,
     user_id: currentAccount.id,
-    status: "moved_out",
-    settled_date: finalTxDate,
-    moved_tx_id: newOutTx.id,
+    payments: updatedPayments,
     updated_at: new Date().toISOString()
   };
+
+  const nextStatus = computeStatusForTemp(nextItem);
+  nextItem.status = nextStatus.status;
+  nextItem.settled_date = nextStatus.settled_date;
+
+  if (payment.mode === "move_to_out" && payment.tx_id) {
+    transactions = transactions.filter((t) => String(t.id) !== String(payment.tx_id));
+    saveTransactionsLocal();
+    enqueueSyncOperation({
+      action: "delete_transaction",
+      id: payment.tx_id,
+      user_id: currentAccount.id
+    });
+  }
+
+  tempExpenses[idx] = nextItem;
   saveTempExpensesLocal();
-  enqueueSyncOperation({ action: "upsert_temp_expense", temp_expense: tempExpenses[idx] });
+  enqueueSyncOperation({ action: "upsert_temp_expense", temp_expense: nextItem });
 
   renderAll();
-  closeSettleTempModal();
-  showToast(`Dipindahkan ke Uang Keluar Utama (tgl ${formatShortDate(finalTxDate)}) & saldo kas diperbarui.`);
+  showToast("Cicilan dibatalkan & sisa tagihan diperbarui.");
 
   if (getSheetUrl() && currentAccount.mode === "sheet") {
     await flushSyncQueue(false);
   }
-});
+}
 
 async function deleteTempTx(id) {
-  if (!confirm("Hapus catatan sementara ini?")) return;
+  const target = tempExpenses.find((item) => String(item.id) === String(id));
+  const hasMovedPayments = target && getActivePayments(target).some((p) => p.mode === "move_to_out");
+  const msg = hasMovedPayments
+    ? "Hapus catatan sementara ini?\n\nPeringatan: Transaksi Uang Keluar yang sudah dibuat dari cicilan catatan ini tetap ada di Riwayat Transaksi."
+    : "Hapus catatan sementara ini?";
+  if (!confirm(msg)) return;
+
   tempExpenses = tempExpenses.filter((item) => String(item.id) !== String(id));
+  expandedTempHistoryIds.delete(String(id));
   saveTempExpensesLocal();
   enqueueSyncOperation({
     action: "delete_temp_expense",
@@ -1426,6 +1932,7 @@ async function deleteTempTx(id) {
   if (getSheetUrl() && currentAccount?.mode === "sheet") await flushSyncQueue(false);
 }
 
+// ==================== MOBILE INLINE FEED ====================
 function setMobileInlineFilter(mode) {
   mobileInlineFilter = mode;
   document.getElementById("mobInlineTabAll")?.classList.toggle("active", mode === "all");
@@ -1460,7 +1967,7 @@ function renderMobileInlineFeed() {
   const inlineTempEl = document.getElementById("mobileInlineTempList");
   const tempSubCountEl = document.getElementById("mobileTempSubCount");
 
-  const openTemps = tempExpenses.filter((item) => item.status === "open");
+  const openTemps = tempExpenses.filter((item) => getRemaining(item) > 0);
   if (tempSubCountEl) tempSubCountEl.textContent = `(${openTemps.length})`;
 
   if (previewListEl) {
@@ -1468,7 +1975,7 @@ function renderMobileInlineFeed() {
       .slice(0, 2)
       .map(
         (item) =>
-          `<li><span>• ${escapeHtml(item.description)}</span><strong>${formatRupiah(item.amount)}</strong></li>`
+          `<li><span>• ${escapeHtml(item.description)}</span><strong>${formatRupiah(getRemaining(item))}</strong></li>`
       )
       .join("");
   }
@@ -1478,8 +1985,12 @@ function renderMobileInlineFeed() {
       const items = tempExpenses.slice(0, 5);
       inlineTxEl.innerHTML = items.length
         ? items
-            .map(
-              (item) => `
+            .map((item) => {
+              const rem = getRemaining(item);
+              const isOpen = rem > 0;
+              const activeCount = getActivePayments(item).length;
+              const pillText = isOpen ? (activeCount > 0 ? `Dicicil ${activeCount}×` : "Pending") : "Lunas";
+              return `
               <div class="mob-feed-item" onclick="openMobileTempOverlay()">
                 <div class="mob-feed-left">
                   <div class="mob-feed-icon temp">⏳</div>
@@ -1487,16 +1998,16 @@ function renderMobileInlineFeed() {
                     <div class="mob-feed-title">${escapeHtml(item.description)}</div>
                     <div class="mob-feed-sub">
                       <span>Sementara</span>
-                      <span class="mob-feed-cat pending">${item.status === "open" ? "Pending" : "Lunas"}</span>
+                      <span class="mob-feed-cat pending">${pillText}</span>
                     </div>
                   </div>
                 </div>
                 <div class="mob-feed-right">
-                  <div class="mob-feed-amount temp">− ${formatRupiah(item.amount)}</div>
+                  <div class="mob-feed-amount temp">− ${formatRupiah(isOpen ? rem : item.amount)}</div>
                   <div class="mob-feed-date">${escapeHtml(formatDisplayDate(item.initial_date))}</div>
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("")
         : '<div class="empty-state compact-empty">Belum ada catatan sementara.</div>';
     } else {
@@ -1534,8 +2045,10 @@ function renderMobileInlineFeed() {
     const recentOpen = openTemps.slice(0, 3);
     inlineTempEl.innerHTML = recentOpen.length
       ? recentOpen
-          .map(
-            (item) => `
+          .map((item) => {
+            const rem = getRemaining(item);
+            const activeCount = getActivePayments(item).length;
+            return `
             <div class="mob-feed-item" onclick="openSettleTempModal('${escapeHtml(item.id)}')">
               <div class="mob-feed-left">
                 <div class="mob-feed-icon temp">🧾</div>
@@ -1543,24 +2056,24 @@ function renderMobileInlineFeed() {
                   <div class="mob-feed-title">${escapeHtml(item.description)}</div>
                   <div class="mob-feed-sub">
                     <span>Sementara</span>
-                    <span class="mob-feed-cat pending">Pending</span>
+                    <span class="mob-feed-cat pending">${activeCount > 0 ? `Dicicil ${activeCount}×` : "Pending"}</span>
                   </div>
                 </div>
               </div>
               <div class="mob-feed-right">
-                <div class="mob-feed-amount temp">− ${formatRupiah(item.amount)}</div>
+                <div class="mob-feed-amount temp">− ${formatRupiah(rem)}</div>
                 <div class="mob-feed-date">${escapeHtml(formatDisplayDate(item.initial_date))}</div>
               </div>
-            </div>`
-          )
+            </div>`;
+          })
           .join("")
       : '<div class="empty-state compact-empty">Tidak ada catatan sementara yang pending.</div>';
   }
 }
 
 function renderTempExpenses() {
-  const openItems = tempExpenses.filter((item) => item.status === "open");
-  const openTotal = openItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+  const openItems = tempExpenses.filter((item) => getRemaining(item) > 0);
+  const openTotal = openItems.reduce((sum, item) => sum + getRemaining(item), 0);
 
   const amountDesktop = document.getElementById("tempTotalDisplayDesktop");
   const badgeDesktop = document.getElementById("tempActiveCountBadgeDesktop");
@@ -1603,6 +2116,7 @@ function renderTempExpenses() {
   renderMobileInlineFeed();
 }
 
+// ==================== SYNC & RECONCILE ====================
 async function handleManualRefresh() {
   if (syncQueue.length > 0 && getSheetUrl() && currentAccount?.mode === "sheet") {
     await flushSyncQueue(false);
@@ -1710,6 +2224,7 @@ async function syncWithSheet(showMsg = true) {
   }
 }
 
+// ==================== FILTER & RENDER RIWAYAT UTAMA ====================
 function setFilter(filter) {
   activeFilter = filter;
   document.getElementById("tabAll").classList.toggle("active", filter === "all");
@@ -1920,6 +2435,7 @@ function renderTransactions() {
       const sign = isIn ? "+" : "−";
       const metaParts = [formatDisplayDate(t.tx_date)];
       if (t.category) metaParts.push(t.category);
+      const isLinked = isTxLinkedToInstallment(t.id);
 
       return `
         <div class="tx-item">
@@ -1927,14 +2443,18 @@ function renderTransactions() {
             <div class="${t.type}">${sign}</div>
             <div class="tx-info">
               <div class="tx-desc">${escapeHtml(t.description)}</div>
-              <div class="tx-meta">${escapeHtml(metaParts.join(" • "))}</div>
+              <div class="tx-meta">${escapeHtml(metaParts.join(" • "))}${isLinked ? ' • <span class="tx-linked-pill">Cicilan</span>' : ""}</div>
             </div>
           </div>
           <div class="tx-right">
             <div class="${t.type}">${sign} ${formatRupiah(t.amount)}</div>
             <div class="tx-actions">
               <button type="button" class="btn-edit-tx" onclick="openEditTxModal('${escapeHtml(t.id)}')">Edit</button>
-              <button type="button" class="btn-del-tx" onclick="deleteTx('${escapeHtml(t.id)}')">Hapus</button>
+              ${
+                isLinked
+                  ? `<button type="button" class="btn-del-tx disabled-linked" onclick="deleteTx('${escapeHtml(t.id)}')" title="Batalkan dari riwayat cicilan">Terkunci</button>`
+                  : `<button type="button" class="btn-del-tx" onclick="deleteTx('${escapeHtml(t.id)}')">Hapus</button>`
+              }
             </div>
           </div>
         </div>
